@@ -2,43 +2,39 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Modal,
-  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
-import DateTimePicker, { DateTimePickerEvent } from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { format, isSameDay, isSameMonth, parseISO } from "date-fns";
 
 import { storage } from "@/src/utils/storage";
-
-type Expense = { id: string; amount: number; category: string; note: string; date: string; payment: string };
-type Draft = Omit<Expense, "id">;
-
-const STORAGE_KEY = "serene-budget";
-const CATEGORIES = ["Food", "Transport", "Home", "Fun", "Health", "Other"];
-const PAYMENTS = ["Card", "Cash", "Transfer"];
-const COLORS = ["#2D6A4F", "#52B788", "#95D5B2", "#F4A261", "#6C8EAD", "#B7B7A4"];
-const CATEGORY_ICON: Record<string, keyof typeof Ionicons.glyphMap> = {
-  Food: "restaurant-outline",
-  Transport: "car-outline",
-  Home: "home-outline",
-  Fun: "game-controller-outline",
-  Health: "fitness-outline",
-  Other: "wallet-outline",
-};
-const money = (n: number) => `$${n.toFixed(2)}`;
-const catColor = (c: string) => COLORS[CATEGORIES.indexOf(c)] ?? COLORS[5];
+import {
+  CATEGORIES,
+  CATEGORY_ICON,
+  Draft,
+  Expense,
+  MonthBar,
+  RecurringRule,
+  STORAGE_KEY,
+  catColor,
+  money,
+} from "@/src/budget/shared";
+import ExpenseModal from "@/src/budget/ExpenseModal";
+import BudgetPanel from "@/src/budget/BudgetPanel";
+import HistoryPanel from "@/src/budget/HistoryPanel";
+import InsightsCard from "@/src/budget/InsightsCard";
 
 export default function Index() {
   const [budget, setBudget] = useState(3000);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [rollover, setRollover] = useState(false);
+  const [recurring, setRecurring] = useState<RecurringRule[]>([]);
   const [activeTab, setActiveTab] = useState<"home" | "history" | "budget">("home");
   const [loaded, setLoaded] = useState(false);
 
@@ -69,6 +65,8 @@ export default function Index() {
           setBudget(data.budget ?? 3000);
           setLimits(data.limits ?? {});
           setExpenses(Array.isArray(data.expenses) ? data.expenses : []);
+          setRollover(data.rollover === true);
+          setRecurring(Array.isArray(data.recurring) ? data.recurring : []);
         } catch {
           await storage.removeItem(STORAGE_KEY);
         }
@@ -78,8 +76,34 @@ export default function Index() {
   }, []);
 
   useEffect(() => {
-    if (loaded) storage.setItem(STORAGE_KEY, JSON.stringify({ budget, limits, expenses }));
-  }, [budget, limits, expenses, loaded]);
+    if (loaded) {
+      storage.setItem(STORAGE_KEY, JSON.stringify({ budget, limits, expenses, rollover, recurring }));
+    }
+  }, [budget, limits, expenses, rollover, recurring, loaded]);
+
+  // Auto-add recurring expenses that are due this month.
+  useEffect(() => {
+    if (!loaded || recurring.length === 0) return;
+    const today = new Date();
+    const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    const due = recurring.filter((rule) => {
+      const day = Math.min(rule.dayOfMonth, daysInMonth);
+      if (day > today.getDate()) return false;
+      return !expenses.some((e) => e.recurringId === rule.id && isSameMonth(parseISO(e.date), today));
+    });
+    if (due.length === 0) return;
+    const added: Expense[] = due.map((rule, i) => ({
+      id: `${Date.now()}-${i}-${rule.id}`,
+      amount: rule.amount,
+      category: rule.category,
+      note: rule.note,
+      payment: rule.payment,
+      date: new Date(today.getFullYear(), today.getMonth(), Math.min(rule.dayOfMonth, daysInMonth), 12).toISOString(),
+      recurringId: rule.id,
+    }));
+    setExpenses((cur) => [...added, ...cur]);
+    showToast(added.length === 1 ? "Recurring expense added" : `${added.length} recurring expenses added`);
+  }, [loaded, recurring, expenses, showToast]);
 
   const now = new Date();
   const monthExpenses = useMemo(
@@ -87,7 +111,18 @@ export default function Index() {
     [expenses],
   );
   const spent = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
-  const remaining = budget - spent;
+
+  // Budget rollover: carry last month's leftover (or overspend) into this month.
+  const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const rolloverAmount = useMemo(() => {
+    if (!rollover) return 0;
+    const prev = expenses.filter((e) => isSameMonth(parseISO(e.date), prevMonth));
+    if (prev.length === 0) return 0;
+    return budget - prev.reduce((s, e) => s + e.amount, 0);
+  }, [rollover, expenses, budget]);
+  const effectiveBudget = budget + rolloverAmount;
+
+  const remaining = effectiveBudget - spent;
   const daysLeft = Math.max(
     new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1,
     1,
@@ -111,7 +146,7 @@ export default function Index() {
   const alerts = byCategory.filter((c) => c.limit > 0 && c.amount / c.limit >= 0.8);
 
   const history = useMemo(() => {
-    const arr: { key: string; label: string; total: number; isCurrent: boolean }[] = [];
+    const arr: MonthBar[] = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const total = expenses
@@ -130,13 +165,31 @@ export default function Index() {
     setEditing(expense);
     setShowExpense(true);
   };
-  const saveExpense = (draft: Draft) => {
+  const saveExpense = (draft: Draft, repeatMonthly: boolean) => {
     if (editing) {
       setExpenses((cur) => cur.map((e) => (e.id === editing.id ? { ...editing, ...draft } : e)));
       showToast("Expense updated");
     } else {
-      setExpenses((cur) => [{ ...draft, id: Date.now().toString() }, ...cur]);
-      showToast("Expense added");
+      const id = Date.now().toString();
+      if (repeatMonthly) {
+        const ruleId = `r-${id}`;
+        setRecurring((cur) => [
+          ...cur,
+          {
+            id: ruleId,
+            amount: draft.amount,
+            category: draft.category,
+            note: draft.note,
+            payment: draft.payment,
+            dayOfMonth: parseISO(draft.date).getDate(),
+          },
+        ]);
+        setExpenses((cur) => [{ ...draft, id, recurringId: ruleId }, ...cur]);
+        showToast("Expense added · repeats monthly");
+      } else {
+        setExpenses((cur) => [{ ...draft, id }, ...cur]);
+        showToast("Expense added");
+      }
     }
     setShowExpense(false);
     setEditing(null);
@@ -149,9 +202,19 @@ export default function Index() {
     setEditing(null);
     showToast("Expense deleted");
   };
+  const deleteRecurring = (id: string) => {
+    setRecurring((cur) => cur.filter((r) => r.id !== id));
+    showToast("Recurring expense stopped");
+  };
+  const saveBudget = (value: number, nextLimits: Record<string, number>, nextRollover: boolean) => {
+    setBudget(value);
+    setLimits(nextLimits);
+    setRollover(nextRollover);
+    showToast("Budget saved");
+  };
 
   const overBudget = remaining < 0;
-  const pct = budget > 0 ? Math.min((spent / budget) * 100, 100) : 0;
+  const pct = effectiveBudget > 0 ? Math.min((spent / effectiveBudget) * 100, 100) : 0;
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -186,8 +249,16 @@ export default function Index() {
               </View>
               <View style={styles.heroBottom}>
                 <Text style={styles.heroMuted}>{money(spent)} spent</Text>
-                <Text style={styles.heroMuted}>{money(budget)} monthly budget</Text>
+                <Text style={styles.heroMuted}>{money(effectiveBudget)} monthly budget</Text>
               </View>
+              {rolloverAmount !== 0 && (
+                <View style={styles.rolloverPill}>
+                  <Ionicons name="arrow-redo-outline" size={13} color="#D8F3E3" />
+                  <Text testID="rollover-note" style={styles.rolloverText}>
+                    Includes {rolloverAmount > 0 ? "+" : "−"}{money(Math.abs(rolloverAmount))} rollover from {format(prevMonth, "MMMM")}
+                  </Text>
+                </View>
+              )}
             </View>
 
             <View style={styles.safeCard}>
@@ -219,6 +290,10 @@ export default function Index() {
                   );
                 })}
               </View>
+            )}
+
+            {monthExpenses.length > 0 && (
+              <InsightsCard expenses={expenses} effectiveBudget={effectiveBudget} />
             )}
 
             <View style={styles.sectionHeader}>
@@ -318,7 +393,10 @@ export default function Index() {
                       <Ionicons name={CATEGORY_ICON[item.category] ?? "wallet-outline"} size={20} color={catColor(item.category)} />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.expenseName}>{item.note || item.category}</Text>
+                      <View style={styles.nameRow}>
+                        <Text style={styles.expenseName}>{item.note || item.category}</Text>
+                        {item.recurringId && <Ionicons name="repeat-outline" size={14} color="#52B788" />}
+                      </View>
                       <Text style={styles.muted}>
                         {item.category} · {format(parseISO(item.date), "MMM d")} · {item.payment}
                       </Text>
@@ -337,18 +415,24 @@ export default function Index() {
         )}
 
         {activeTab === "history" && (
-          <HistoryPanel history={history} />
+          <HistoryPanel
+            history={history}
+            expenses={expenses}
+            onEdit={openEdit}
+            onDelete={(id) => setConfirmId(id)}
+          />
         )}
 
         {activeTab === "budget" && (
           <BudgetPanel
             budget={budget}
             limits={limits}
-            onSave={(value, nextLimits) => {
-              setBudget(value);
-              setLimits(nextLimits);
+            rollover={rollover}
+            recurring={recurring}
+            onDeleteRecurring={deleteRecurring}
+            onSave={(value, nextLimits, nextRollover) => {
+              saveBudget(value, nextLimits, nextRollover);
               setActiveTab("home");
-              showToast("Budget saved");
             }}
           />
         )}
@@ -398,11 +482,12 @@ export default function Index() {
               <BudgetPanel
                 budget={budget}
                 limits={limits}
-                onSave={(value, nextLimits) => {
-                  setBudget(value);
-                  setLimits(nextLimits);
+                rollover={rollover}
+                recurring={recurring}
+                onDeleteRecurring={deleteRecurring}
+                onSave={(value, nextLimits, nextRollover) => {
+                  saveBudget(value, nextLimits, nextRollover);
                   setShowBudget(false);
-                  showToast("Budget saved");
                 }}
               />
               <Pressable onPress={() => setShowBudget(false)} style={styles.closeButton}>
@@ -448,267 +533,6 @@ export default function Index() {
   );
 }
 
-function HistoryPanel({ history }: { history: { key: string; label: string; total: number; isCurrent: boolean }[] }) {
-  const max = Math.max(...history.map((h) => h.total), 1);
-  const active = history.filter((h) => h.total > 0);
-  const avg = active.length ? active.reduce((s, h) => s + h.total, 0) / active.length : 0;
-  const highest = history.reduce((a, b) => (b.total > a.total ? b : a), history[0]);
-
-  return (
-    <View>
-      <View style={styles.trendStatsRow}>
-        <View style={styles.trendStat}>
-          <Text style={styles.cardLabelDark}>MONTHLY AVERAGE</Text>
-          <Text testID="trend-average" style={styles.trendStatValue}>{money(avg)}</Text>
-        </View>
-        <View style={styles.trendStat}>
-          <Text style={styles.cardLabelDark}>HIGHEST MONTH</Text>
-          <Text testID="trend-highest" style={styles.trendStatValue}>{highest.total > 0 ? highest.label : "—"}</Text>
-        </View>
-      </View>
-
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Last 6 months</Text>
-      </View>
-      <View style={styles.chartCard}>
-        <View style={styles.trendBars}>
-          {history.map((h) => (
-            <View key={h.key} testID={`trend-${h.key}`} style={styles.trendBarItem}>
-              <Text style={styles.trendAmount}>{h.total > 0 ? `$${Math.round(h.total)}` : ""}</Text>
-              <View style={styles.trendTrack}>
-                <View
-                  style={[
-                    styles.trendFill,
-                    {
-                      height: `${Math.max((h.total / max) * 100, h.total > 0 ? 6 : 0)}%`,
-                      backgroundColor: h.isCurrent ? "#2D6A4F" : "#95D5B2",
-                    },
-                  ]}
-                />
-              </View>
-              <Text style={[styles.trendLabel, h.isCurrent && styles.trendLabelActive]}>{h.label}</Text>
-            </View>
-          ))}
-        </View>
-      </View>
-
-      {active.length === 0 && (
-        <View style={styles.historyEmpty}>
-          <Ionicons name="trending-up-outline" size={28} color="#95D5B2" />
-          <Text style={styles.emptyTitle}>No history yet</Text>
-          <Text style={styles.muted}>Your monthly trends appear as you track spending.</Text>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function BudgetPanel({
-  budget,
-  limits,
-  onSave,
-}: {
-  budget: number;
-  limits: Record<string, number>;
-  onSave: (value: number, limits: Record<string, number>) => void;
-}) {
-  const [value, setValue] = useState(String(budget));
-  const [next, setNext] = useState(limits);
-  return (
-    <View>
-      <Text style={styles.panelIntro}>Set a monthly plan that feels realistic.</Text>
-      <Text style={styles.inputLabel}>MONTHLY BUDGET</Text>
-      <View style={styles.moneyInput}>
-        <Text style={styles.currency}>$</Text>
-        <TextInput
-          testID="budget-input"
-          value={value}
-          onChangeText={setValue}
-          keyboardType="decimal-pad"
-          style={styles.moneyText}
-        />
-      </View>
-      <Text style={[styles.inputLabel, { marginTop: 24 }]}>
-        CATEGORY LIMITS <Text style={styles.optional}>OPTIONAL</Text>
-      </Text>
-      {CATEGORIES.map((category) => (
-        <View key={category} style={styles.limitRow}>
-          <Text style={styles.limitName}>{category}</Text>
-          <View style={styles.limitInput}>
-            <Text style={styles.currency}>$</Text>
-            <TextInput
-              testID={`limit-${category}`}
-              placeholder="No limit"
-              placeholderTextColor="#9BAEA1"
-              value={next[category] ? String(next[category]) : ""}
-              onChangeText={(v) => setNext({ ...next, [category]: Number(v) || 0 })}
-              keyboardType="decimal-pad"
-              style={styles.limitField}
-            />
-          </View>
-        </View>
-      ))}
-      <Pressable testID="save-budget-button" onPress={() => onSave(Number(value) || 0, next)} style={styles.primaryButton}>
-        <Text style={styles.primaryText}>Save budget</Text>
-      </Pressable>
-    </View>
-  );
-}
-
-function ExpenseModal({
-  visible,
-  editing,
-  onClose,
-  onSave,
-  onDelete,
-}: {
-  visible: boolean;
-  editing: Expense | null;
-  onClose: () => void;
-  onSave: (e: Draft) => void;
-  onDelete: (id: string) => void;
-}) {
-  const [amount, setAmount] = useState("");
-  const [category, setCategory] = useState(CATEGORIES[0]);
-  const [note, setNote] = useState("");
-  const [payment, setPayment] = useState(PAYMENTS[0]);
-  const [date, setDate] = useState(new Date());
-  const [showPicker, setShowPicker] = useState(false);
-
-  useEffect(() => {
-    if (visible) {
-      setAmount(editing ? String(editing.amount) : "");
-      setCategory(editing ? editing.category : CATEGORIES[0]);
-      setNote(editing ? editing.note : "");
-      setPayment(editing ? editing.payment : PAYMENTS[0]);
-      setDate(editing ? parseISO(editing.date) : new Date());
-      setShowPicker(false);
-    }
-  }, [visible, editing]);
-
-  const onDateChange = (event: DateTimePickerEvent, selected?: Date) => {
-    if (Platform.OS === "android") setShowPicker(false);
-    if (event.type === "set" && selected) setDate(selected);
-  };
-
-  const valid = Number(amount) > 0;
-
-  return (
-    <Modal visible={visible} animationType="slide" transparent>
-      <View style={styles.modalBackdrop}>
-        <View style={styles.sheet}>
-          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            <View style={styles.sheetHeader}>
-              <View>
-                <Text style={styles.sheetTitle}>{editing ? "Edit expense" : "Add expense"}</Text>
-                <Text style={styles.muted}>Keep your month in view.</Text>
-              </View>
-              <Pressable testID="close-expense-modal" onPress={onClose} style={styles.xButton}>
-                <Ionicons name="close" size={22} color="#526E5D" />
-              </Pressable>
-            </View>
-
-            <Text style={styles.inputLabel}>AMOUNT</Text>
-            <View style={styles.moneyInput}>
-              <Text style={styles.currency}>$</Text>
-              <TextInput
-                testID="expense-amount"
-                autoFocus={!editing}
-                value={amount}
-                onChangeText={setAmount}
-                placeholder="0.00"
-                placeholderTextColor="#9BAEA1"
-                keyboardType="decimal-pad"
-                style={styles.moneyText}
-              />
-            </View>
-
-            <Text style={styles.inputLabel}>CATEGORY</Text>
-            <View style={styles.chips}>
-              {CATEGORIES.map((item) => (
-                <Pressable
-                  testID={`category-${item}`}
-                  key={item}
-                  onPress={() => setCategory(item)}
-                  style={[styles.chip, category === item && styles.chipSelected]}
-                >
-                  <Text style={[styles.chipText, category === item && styles.chipTextSelected]}>{item}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.inputLabel}>DATE</Text>
-            <Pressable testID="expense-date-button" onPress={() => setShowPicker((s) => !s)} style={styles.dateButton}>
-              <Ionicons name="calendar-outline" size={20} color="#2D6A4F" />
-              <Text style={styles.dateText}>{format(date, "EEEE, MMM d, yyyy")}</Text>
-              <Ionicons name={showPicker ? "chevron-up" : "chevron-down"} size={18} color="#9BAEA1" />
-            </Pressable>
-            {showPicker && (
-              <View style={Platform.OS === "ios" ? styles.iosPicker : undefined}>
-                <DateTimePicker
-                  testID="date-time-picker"
-                  value={date}
-                  mode="date"
-                  display={Platform.OS === "ios" ? "inline" : "default"}
-                  maximumDate={new Date()}
-                  onChange={onDateChange}
-                  accentColor="#2D6A4F"
-                />
-                {Platform.OS === "ios" && (
-                  <Pressable testID="date-done-button" onPress={() => setShowPicker(false)} style={styles.dateDone}>
-                    <Text style={styles.dateDoneText}>Done</Text>
-                  </Pressable>
-                )}
-              </View>
-            )}
-
-            <Text style={styles.inputLabel}>NOTE</Text>
-            <TextInput
-              testID="expense-note"
-              value={note}
-              onChangeText={setNote}
-              placeholder="What was it for?"
-              placeholderTextColor="#9BAEA1"
-              style={styles.textInput}
-            />
-
-            <Text style={styles.inputLabel}>PAYMENT METHOD</Text>
-            <View style={styles.chips}>
-              {PAYMENTS.map((item) => (
-                <Pressable
-                  testID={`payment-${item}`}
-                  key={item}
-                  onPress={() => setPayment(item)}
-                  style={[styles.chip, payment === item && styles.chipSelected]}
-                >
-                  <Text style={[styles.chipText, payment === item && styles.chipTextSelected]}>{item}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Pressable
-              testID="save-expense-button"
-              onPress={() =>
-                valid && onSave({ amount: Number(amount), category, note, payment, date: date.toISOString() })
-              }
-              style={[styles.primaryButton, !valid && { opacity: 0.5 }]}
-            >
-              <Text style={styles.primaryText}>{editing ? "Save changes" : "Save expense"}</Text>
-            </Pressable>
-
-            {editing && (
-              <Pressable testID="delete-expense-button" onPress={() => onDelete(editing.id)} style={styles.deleteLink}>
-                <Ionicons name="trash-outline" size={18} color="#D90429" />
-                <Text style={styles.deleteLinkText}>Delete expense</Text>
-              </Pressable>
-            )}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#F4F7F4" },
   container: { padding: 24, paddingBottom: 150 },
@@ -729,6 +553,8 @@ const styles = StyleSheet.create({
   progress: { height: "100%", backgroundColor: "#95D5B2", borderRadius: 4 },
   heroBottom: { flexDirection: "row", justifyContent: "space-between", marginTop: 12 },
   heroMuted: { color: "#D8F3E3", fontSize: 13 },
+  rolloverPill: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 12, backgroundColor: "#FFFFFF1A", borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6, alignSelf: "flex-start" },
+  rolloverText: { color: "#D8F3E3", fontSize: 12, fontWeight: "600" },
   muted: { color: "#6E8577", fontSize: 13 },
   safeCard: { marginTop: 16, padding: 18, backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 20, flexDirection: "row", alignItems: "center", gap: 13 },
   safeIcon: { backgroundColor: "#FFF1DF", width: 46, height: 46, borderRadius: 16, alignItems: "center", justifyContent: "center" },
@@ -761,20 +587,10 @@ const styles = StyleSheet.create({
   expenseCard: { backgroundColor: "#FFFFFF", borderRadius: 20, borderColor: "#D8E6DC", borderWidth: 1, paddingHorizontal: 16 },
   expenseRow: { minHeight: 72, flexDirection: "row", alignItems: "center", borderBottomColor: "#EDF3EE", borderBottomWidth: 1, gap: 12 },
   categoryIcon: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-  expenseName: { color: "#1B2A22", fontSize: 15, fontWeight: "600", marginBottom: 4 },
+  nameRow: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 },
+  expenseName: { color: "#1B2A22", fontSize: 15, fontWeight: "600" },
   expenseAmount: { color: "#D05D46", fontSize: 15, fontWeight: "700" },
   emptyExpenses: { alignItems: "center", paddingVertical: 26, gap: 7 },
-  trendStatsRow: { flexDirection: "row", gap: 14 },
-  trendStat: { flex: 1, backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 18, padding: 16 },
-  trendStatValue: { color: "#1B2A22", fontSize: 22, fontWeight: "700", marginTop: 6 },
-  trendBars: { height: 180, flexDirection: "row", justifyContent: "space-around", alignItems: "flex-end" },
-  trendBarItem: { flex: 1, height: "100%", alignItems: "center", justifyContent: "flex-end" },
-  trendAmount: { color: "#526E5D", fontSize: 10, fontWeight: "600", marginBottom: 6 },
-  trendTrack: { height: 120, width: 26, backgroundColor: "#F0F5F1", borderRadius: 13, justifyContent: "flex-end", overflow: "hidden" },
-  trendFill: { width: "100%", borderRadius: 13 },
-  trendLabel: { color: "#9BAEA1", fontSize: 11, marginTop: 8, fontWeight: "600" },
-  trendLabelActive: { color: "#2D6A4F" },
-  historyEmpty: { alignItems: "center", paddingVertical: 30, gap: 8 },
   fab: { position: "absolute", bottom: 80, right: 24, height: 54, paddingHorizontal: 19, borderRadius: 27, backgroundColor: "#2D6A4F", flexDirection: "row", alignItems: "center", gap: 7, shadowColor: "#1B4332", shadowOpacity: 0.25, shadowRadius: 10, elevation: 5 },
   fabText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
   tabs: { position: "absolute", bottom: 0, left: 0, right: 0, height: 68, backgroundColor: "#FFFFFF", borderTopColor: "#D8E6DC", borderTopWidth: 1, flexDirection: "row", justifyContent: "space-around", paddingTop: 10 },
@@ -783,34 +599,6 @@ const styles = StyleSheet.create({
   tabActive: { color: "#2D6A4F" },
   modalBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "#17332666" },
   sheet: { maxHeight: "92%", backgroundColor: "#F9FCF9", borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 24 },
-  sheetHeader: { flexDirection: "row", justifyContent: "space-between", marginBottom: 22 },
-  sheetTitle: { color: "#1B2A22", fontSize: 25, fontWeight: "700", marginBottom: 5 },
-  xButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: "#EAF4EE", alignItems: "center", justifyContent: "center" },
-  inputLabel: { color: "#526E5D", fontSize: 11, letterSpacing: 1.2, fontWeight: "700", marginTop: 14, marginBottom: 8 },
-  moneyInput: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 16, height: 60, paddingHorizontal: 17 },
-  currency: { color: "#2D6A4F", fontSize: 22, fontWeight: "700" },
-  moneyText: { flex: 1, color: "#1B2A22", fontSize: 29, fontWeight: "700", paddingLeft: 8 },
-  textInput: { backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 14, height: 50, paddingHorizontal: 15, color: "#1B2A22", fontSize: 15 },
-  dateButton: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 14, height: 52, paddingHorizontal: 15 },
-  dateText: { flex: 1, color: "#1B2A22", fontSize: 15, fontWeight: "600" },
-  iosPicker: { backgroundColor: "#FFFFFF", borderColor: "#D8E6DC", borderWidth: 1, borderRadius: 16, marginTop: 10, padding: 8 },
-  dateDone: { alignSelf: "flex-end", paddingHorizontal: 18, paddingVertical: 8 },
-  dateDoneText: { color: "#2D6A4F", fontWeight: "700", fontSize: 15 },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 3 },
-  chip: { paddingHorizontal: 14, height: 38, borderRadius: 19, borderColor: "#D8E6DC", borderWidth: 1, justifyContent: "center", backgroundColor: "#FFFFFF" },
-  chipSelected: { backgroundColor: "#EAF4EE", borderColor: "#52B788" },
-  chipText: { color: "#526E5D", fontSize: 13, fontWeight: "600" },
-  chipTextSelected: { color: "#2D6A4F" },
-  primaryButton: { height: 54, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: "#2D6A4F", marginTop: 24 },
-  primaryText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
-  deleteLink: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 16, paddingVertical: 6 },
-  deleteLinkText: { color: "#D90429", fontSize: 15, fontWeight: "600" },
-  panelIntro: { color: "#526E5D", fontSize: 15, marginBottom: 20 },
-  optional: { color: "#95D5B2", fontSize: 10 },
-  limitRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 9 },
-  limitName: { color: "#1B2A22", fontSize: 15, fontWeight: "500" },
-  limitInput: { width: 120, height: 44, borderRadius: 12, borderColor: "#D8E6DC", borderWidth: 1, backgroundColor: "#FFFFFF", flexDirection: "row", alignItems: "center", paddingHorizontal: 9 },
-  limitField: { flex: 1, color: "#1B2A22", fontSize: 15, paddingLeft: 4 },
   closeButton: { alignItems: "center", padding: 15 },
   closeText: { color: "#2D6A4F", fontWeight: "700" },
   confirmBackdrop: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#17332688", padding: 32 },

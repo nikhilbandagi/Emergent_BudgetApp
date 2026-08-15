@@ -4,8 +4,8 @@
 Build an efficient and proactive budgeting app that tracks daily expenses and shows the remaining amount for the month with an interactive dashboard.
 
 ## Architecture
-- **Frontend**: React Native / Expo (expo-router). Single main screen at `/app/frontend/app/index.tsx` with 3 tabs (Overview, History, Budget).
-- **Persistence**: Local-first via `@/src/utils/storage` (AsyncStorage), key `serene-budget` storing `{ budget, limits, expenses }` as a JSON string.
+- **Frontend**: React Native / Expo (expo-router). Main screen `/app/frontend/app/index.tsx` (3 tabs: Overview, History, Budget) + components in `/app/frontend/src/budget/`: `shared.ts` (types/constants), `ExpenseModal.tsx`, `BudgetPanel.tsx`, `HistoryPanel.tsx`, `InsightsCard.tsx`.
+- **Persistence**: Local-first via `@/src/utils/storage` (AsyncStorage), key `serene-budget` storing `{ budget, limits, expenses, rollover, recurring }` as a JSON string.
 - **Backend**: FastAPI + MongoDB provisioned but currently unused (reserved for future optional account sync).
 
 ## User Persona
@@ -35,4 +35,13 @@ Individuals who want a calm, low-friction way to track daily spending against a 
 
 ## Next Tasks
 - Consider splitting `index.tsx` into component files (ExpenseModal / BudgetPanel / HistoryPanel) as complexity grows.
+- Evaluate backend sync design when user requests accounts.
+efactor: split `index.tsx` into `/src/budget/{shared, ExpenseModal, BudgetPanel, HistoryPanel, InsightsCard}`.
+
+## Backlog (prioritized)
+- **P1**: Edit/delete from history detail (partially covered via search results); export data.
+- **P2**: Optional account sync/backend API — sync layer over local-first (must not break offline).
+- **P3 (polish)**: Forward Switch testID to nested input for web automation; migrate deprecated RN-web style props (shadow* → boxShadow).
+
+## Next Tasks
 - Evaluate backend sync design when user requests accounts.
