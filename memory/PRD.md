@@ -1,36 +1,38 @@
-# SereneBudget PRD
+# SereneBudget — Product Requirements Document
 
-## Problem statement
-Build an efficient and proactive budgeting app that tracks daily expenses and shows remaining amount for the month with an interactive dashboard.
+## Original Problem Statement
+Build an efficient and proactive budgeting app that tracks daily expenses and shows the remaining amount for the month with an interactive dashboard.
 
 ## Architecture
-- Expo SDK 54 React Native app with Expo Router.
-- AsyncStorage local-first persistence; no account required for MVP.
-- FastAPI/MongoDB starter backend remains available for future sync, but core flows are device-local.
+- **Frontend**: React Native / Expo (expo-router). Single main screen at `/app/frontend/app/index.tsx` with 3 tabs (Overview, History, Budget).
+- **Persistence**: Local-first via `@/src/utils/storage` (AsyncStorage), key `serene-budget` storing `{ budget, limits, expenses }` as a JSON string.
+- **Backend**: FastAPI + MongoDB provisioned but currently unused (reserved for future optional account sync).
 
-## User personas
-- Individuals who want a calm daily spending guide.
-- Budget-conscious users who need category limits without account setup.
+## User Persona
+Individuals who want a calm, low-friction way to track daily spending against a monthly budget and stay proactively aware of category limits — no account required.
 
-## Core requirements
-- One monthly budget with optional category limits.
-- Expense entry: amount, category, note, date, payment method.
-- Remaining monthly total, progress, safe-to-spend daily amount.
-- Category spending visualization and recent expenses.
-- Local persistence with no authentication.
+## Core Requirements (static)
+- Monthly budget + optional per-category limits.
+- Quick expense entry: amount, category, note, date, payment method.
+- Dashboard: remaining monthly amount, daily safe-to-spend, category spending chart, recent expenses.
+- Local-first persistence, no account for v1.
+- Calm light financial dashboard aesthetic (forest green #2D6A4F / #52B788 on #F4F7F4).
 
-## Implemented (2026-02-14)
-- Built calm light dashboard with monthly budget card, progress, daily safe-to-spend calculation, category bars, and recent expenses.
-- Added local AsyncStorage persistence for budget, limits, and expenses.
-- Added quick expense modal with category/payment chips and delete-on-long-press.
-- Added budget settings screen/modal with optional category limits.
+## Implemented (grows over time)
+- 2026-08 (Iteration 1 – MVP): Dashboard (remaining, safe-to-spend, category chart, recent expenses), add-expense flow with payment selection, budget + category limit settings, local persistence.
+- 2026-08 (Iteration 2):
+  - Native date picker (`@react-native-community/datetimepicker`) in add/edit flow.
+  - Expense editing (tap a row to edit; prefilled modal).
+  - Category-limit alerts (>=80%) + per-category progress bars on Overview.
+  - History tab: monthly average, highest month, last-6-months trend bars (current month highlighted).
+  - Improved delete flow: confirmation modal + success toast; long-press row also confirms.
+  - Migrated storage from direct AsyncStorage to shared `storage` util.
 
-## Prioritized backlog
-- P0: Validate local persistence and add/edit/delete flows on device.
-- P1: Add date picker for backdated expenses and edit existing entries.
-- P1: Add category-limit warnings and month history.
-- P2: Add optional account sync and export.
+## Backlog (prioritized)
+- **P1**: Search/filter recent expenses; edit/delete from history detail; export data.
+- **P2**: Optional account sync/backend API — sync layer over local-first (must not break offline).
+- **P2**: Recurring expenses; budget rollover between months.
 
-## Next tasks
-- Test the full mobile interaction flow.
-- Add month navigation and richer trend insights after review.
+## Next Tasks
+- Consider splitting `index.tsx` into component files (ExpenseModal / BudgetPanel / HistoryPanel) as complexity grows.
+- Evaluate backend sync design when user requests accounts.
