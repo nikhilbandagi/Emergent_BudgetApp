@@ -14,15 +14,18 @@ import { format, isSameDay, isSameMonth, parseISO } from "date-fns";
 
 import { storage } from "@/src/utils/storage";
 import {
-  CATEGORIES,
-  CATEGORY_ICON,
+  Category,
+  Currency,
+  CURRENCIES,
+  DEFAULT_CATEGORIES,
   Draft,
   Expense,
   MonthBar,
   RecurringRule,
   STORAGE_KEY,
-  catColor,
+  catMeta,
   money,
+  setCurrencySymbol,
 } from "@/src/budget/shared";
 import ExpenseModal from "@/src/budget/ExpenseModal";
 import BudgetPanel from "@/src/budget/BudgetPanel";
@@ -35,8 +38,12 @@ export default function Index() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [rollover, setRollover] = useState(false);
   const [recurring, setRecurring] = useState<RecurringRule[]>([]);
+  const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
+  const [currency, setCurrency] = useState<Currency>(CURRENCIES[0]);
   const [activeTab, setActiveTab] = useState<"home" | "history" | "budget">("home");
   const [loaded, setLoaded] = useState(false);
+
+  setCurrencySymbol(currency.symbol);
 
   const [showExpense, setShowExpense] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -67,6 +74,8 @@ export default function Index() {
           setExpenses(Array.isArray(data.expenses) ? data.expenses : []);
           setRollover(data.rollover === true);
           setRecurring(Array.isArray(data.recurring) ? data.recurring : []);
+          setCategories(Array.isArray(data.categories) && data.categories.length ? data.categories : DEFAULT_CATEGORIES);
+          setCurrency(data.currency && data.currency.symbol ? data.currency : CURRENCIES[0]);
         } catch {
           await storage.removeItem(STORAGE_KEY);
         }
@@ -77,9 +86,9 @@ export default function Index() {
 
   useEffect(() => {
     if (loaded) {
-      storage.setItem(STORAGE_KEY, JSON.stringify({ budget, limits, expenses, rollover, recurring }));
+      storage.setItem(STORAGE_KEY, JSON.stringify({ budget, limits, expenses, rollover, recurring, categories, currency }));
     }
-  }, [budget, limits, expenses, rollover, recurring, loaded]);
+  }, [budget, limits, expenses, rollover, recurring, categories, currency, loaded]);
 
   // Auto-add recurring expenses that are due this month.
   useEffect(() => {
@@ -134,13 +143,13 @@ export default function Index() {
 
   const byCategory = useMemo(
     () =>
-      CATEGORIES.map((category) => ({
-        category,
-        amount: monthExpenses.filter((e) => e.category === category).reduce((s, e) => s + e.amount, 0),
-        limit: limits[category] || 0,
-        color: catColor(category),
+      categories.map((c) => ({
+        category: c.name,
+        amount: monthExpenses.filter((e) => e.category === c.name).reduce((s, e) => s + e.amount, 0),
+        limit: limits[c.name] || 0,
+        color: c.color,
       })).filter((x) => x.amount > 0 || x.limit > 0),
-    [monthExpenses, limits],
+    [monthExpenses, limits, categories],
   );
 
   const alerts = byCategory.filter((c) => c.limit > 0 && c.amount / c.limit >= 0.8);
@@ -211,6 +220,36 @@ export default function Index() {
     setLimits(nextLimits);
     setRollover(nextRollover);
     showToast("Budget saved");
+  };
+
+  const changeCurrency = (nextCurrency: Currency) => {
+    setCurrency(nextCurrency);
+    showToast(`Currency set to ${nextCurrency.code}`);
+  };
+  const addCategory = (cat: Category) => {
+    setCategories((cur) => [...cur, cat]);
+    showToast("Category added");
+  };
+  const updateCategory = (oldName: string, cat: Category) => {
+    setCategories((cur) => cur.map((c) => (c.name === oldName ? cat : c)));
+    if (oldName !== cat.name) {
+      setExpenses((cur) => cur.map((e) => (e.category === oldName ? { ...e, category: cat.name } : e)));
+      setRecurring((cur) => cur.map((r) => (r.category === oldName ? { ...r, category: cat.name } : r)));
+      setLimits((cur) => {
+        if (cur[oldName] === undefined) return cur;
+        const { [oldName]: v, ...rest } = cur;
+        return { ...rest, [cat.name]: v };
+      });
+    }
+    showToast("Category updated");
+  };
+  const deleteCategory = (name: string) => {
+    setCategories((cur) => (cur.length > 1 ? cur.filter((c) => c.name !== name) : cur));
+    setLimits((cur) => {
+      const { [name]: _removed, ...rest } = cur;
+      return rest;
+    });
+    showToast("Category removed");
   };
 
   const overBudget = remaining < 0;
@@ -381,7 +420,9 @@ export default function Index() {
             </View>
             <View style={styles.expenseCard}>
               {monthExpenses.length ? (
-                monthExpenses.slice(0, 6).map((item, idx, arr) => (
+                monthExpenses.slice(0, 6).map((item, idx, arr) => {
+                  const meta = catMeta(item.category, categories);
+                  return (
                   <Pressable
                     testID={`expense-${item.id}`}
                     key={item.id}
@@ -389,8 +430,8 @@ export default function Index() {
                     onLongPress={() => setConfirmId(item.id)}
                     style={[styles.expenseRow, idx === arr.length - 1 && { borderBottomWidth: 0 }]}
                   >
-                    <View style={[styles.categoryIcon, { backgroundColor: `${catColor(item.category)}22` }]}>
-                      <Ionicons name={CATEGORY_ICON[item.category] ?? "wallet-outline"} size={20} color={catColor(item.category)} />
+                    <View style={[styles.categoryIcon, { backgroundColor: `${meta.color}22` }]}>
+                      <Ionicons name={meta.icon} size={20} color={meta.color} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <View style={styles.nameRow}>
@@ -403,7 +444,8 @@ export default function Index() {
                     </View>
                     <Text style={styles.expenseAmount}>-{money(item.amount)}</Text>
                   </Pressable>
-                ))
+                  );
+                })
               ) : (
                 <View style={styles.emptyExpenses}>
                   <Text style={styles.emptyTitle}>No expenses yet</Text>
@@ -418,6 +460,7 @@ export default function Index() {
           <HistoryPanel
             history={history}
             expenses={expenses}
+            categories={categories}
             onEdit={openEdit}
             onDelete={(id) => setConfirmId(id)}
           />
@@ -429,7 +472,14 @@ export default function Index() {
             limits={limits}
             rollover={rollover}
             recurring={recurring}
+            categories={categories}
+            currency={currency}
+            currencies={CURRENCIES}
             onDeleteRecurring={deleteRecurring}
+            onChangeCurrency={changeCurrency}
+            onAddCategory={addCategory}
+            onUpdateCategory={updateCategory}
+            onDeleteCategory={deleteCategory}
             onSave={(value, nextLimits, nextRollover) => {
               saveBudget(value, nextLimits, nextRollover);
               setActiveTab("home");
@@ -467,6 +517,7 @@ export default function Index() {
       <ExpenseModal
         visible={showExpense}
         editing={editing}
+        categories={categories}
         onClose={() => {
           setShowExpense(false);
           setEditing(null);
@@ -484,7 +535,14 @@ export default function Index() {
                 limits={limits}
                 rollover={rollover}
                 recurring={recurring}
+                categories={categories}
+                currency={currency}
+                currencies={CURRENCIES}
                 onDeleteRecurring={deleteRecurring}
+                onChangeCurrency={changeCurrency}
+                onAddCategory={addCategory}
+                onUpdateCategory={updateCategory}
+                onDeleteCategory={deleteCategory}
                 onSave={(value, nextLimits, nextRollover) => {
                   saveBudget(value, nextLimits, nextRollover);
                   setShowBudget(false);

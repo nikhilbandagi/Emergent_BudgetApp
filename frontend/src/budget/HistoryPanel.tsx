@@ -3,16 +3,18 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { format, parseISO } from "date-fns";
 
-import { CATEGORIES, CATEGORY_ICON, Expense, MonthBar, catColor, money } from "./shared";
+import { Category, Expense, MonthBar, catMeta, getCurrencySymbol, money } from "./shared";
 
 export default function HistoryPanel({
   history,
   expenses,
+  categories,
   onEdit,
   onDelete,
 }: {
   history: MonthBar[];
   expenses: Expense[];
+  categories: Category[];
   onEdit: (expense: Expense) => void;
   onDelete: (id: string) => void;
 }) {
@@ -64,14 +66,14 @@ export default function HistoryPanel({
         >
           <Text style={[styles.chipText, filterCat === null && styles.chipTextSelected]}>All</Text>
         </Pressable>
-        {CATEGORIES.map((c) => (
+        {categories.map((c) => (
           <Pressable
-            testID={`filter-${c}`}
-            key={c}
-            onPress={() => setFilterCat(filterCat === c ? null : c)}
-            style={[styles.chip, filterCat === c && styles.chipSelected]}
+            testID={`filter-${c.name}`}
+            key={c.name}
+            onPress={() => setFilterCat(filterCat === c.name ? null : c.name)}
+            style={[styles.chip, filterCat === c.name && styles.chipSelected]}
           >
-            <Text style={[styles.chipText, filterCat === c && styles.chipTextSelected]}>{c}</Text>
+            <Text style={[styles.chipText, filterCat === c.name && styles.chipTextSelected]}>{c.name}</Text>
           </Pressable>
         ))}
       </View>
@@ -84,7 +86,9 @@ export default function HistoryPanel({
           </View>
           <View style={styles.expenseCard}>
             {results.length ? (
-              results.map((item, idx, arr) => (
+              results.map((item, idx, arr) => {
+                const meta = catMeta(item.category, categories);
+                return (
                 <Pressable
                   testID={`result-${item.id}`}
                   key={item.id}
@@ -92,8 +96,8 @@ export default function HistoryPanel({
                   onLongPress={() => onDelete(item.id)}
                   style={[styles.expenseRow, idx === arr.length - 1 && { borderBottomWidth: 0 }]}
                 >
-                  <View style={[styles.categoryIcon, { backgroundColor: `${catColor(item.category)}22` }]}>
-                    <Ionicons name={CATEGORY_ICON[item.category] ?? "wallet-outline"} size={20} color={catColor(item.category)} />
+                  <View style={[styles.categoryIcon, { backgroundColor: `${meta.color}22` }]}>
+                    <Ionicons name={meta.icon} size={20} color={meta.color} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <View style={styles.nameRow}>
@@ -106,7 +110,8 @@ export default function HistoryPanel({
                   </View>
                   <Text style={styles.expenseAmount}>-{money(item.amount)}</Text>
                 </Pressable>
-              ))
+                );
+              })
             ) : (
               <View style={styles.emptyResults}>
                 <Ionicons name="search-outline" size={26} color="#95D5B2" />
@@ -136,7 +141,7 @@ export default function HistoryPanel({
             <View style={styles.trendBars}>
               {history.map((h) => (
                 <View key={h.key} testID={`trend-${h.key}`} style={styles.trendBarItem}>
-                  <Text style={styles.trendAmount}>{h.total > 0 ? `$${Math.round(h.total)}` : ""}</Text>
+                  <Text style={styles.trendAmount}>{h.total > 0 ? `${getCurrencySymbol()}${Math.round(h.total)}` : ""}</Text>
                   <View style={styles.trendTrack}>
                     <View
                       style={[

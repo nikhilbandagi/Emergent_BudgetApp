@@ -45,3 +45,9 @@ efactor: split `index.tsx` into `/src/budget/{shared, ExpenseModal, BudgetPanel,
 
 ## Next Tasks
 - Evaluate backend sync design when user requests accounts.
+
+## Update (June 2026) — Currency & Editable Categories
+- **Currency selector** (BudgetPanel): preset list (USD/EUR/GBP/INR/JPY/CAD/AUD/CNY/AED/BRL) + custom symbol/code entry. Active symbol held module-level in `shared.ts` (`setCurrencySymbol`/`getCurrencySymbol`/`money`), set during `index.tsx` render so all amounts update instantly app-wide. Persisted as `currency` in AsyncStorage.
+- **Editable categories**: categories are now dynamic (`Category = {name, icon, color}`), stored under `categories` key, default = DEFAULT_CATEGORIES. New `CategoryEditor.tsx` modal (name + icon grid + color grid). Add/rename/delete from Budget tab. Rename migrates expenses, recurring rules, and the limit key to the new name; delete keeps past expenses; last-category delete is guarded.
+- Per-category limits unchanged (saved on "Save budget"), now keyed to dynamic categories.
+- Tested via testing_agent iteration_4 — all 8 acceptance criteria PASS, no regressions.

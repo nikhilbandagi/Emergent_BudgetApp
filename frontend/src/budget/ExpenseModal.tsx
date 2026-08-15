@@ -4,23 +4,25 @@ import DateTimePicker, { DateTimePickerEvent } from "@react-native-community/dat
 import { Ionicons } from "@expo/vector-icons";
 import { format, parseISO } from "date-fns";
 
-import { CATEGORIES, Draft, Expense, PAYMENTS } from "./shared";
+import { Category, Draft, Expense, PAYMENTS, getCurrencySymbol } from "./shared";
 
 export default function ExpenseModal({
   visible,
   editing,
+  categories,
   onClose,
   onSave,
   onDelete,
 }: {
   visible: boolean;
   editing: Expense | null;
+  categories: Category[];
   onClose: () => void;
   onSave: (e: Draft, repeatMonthly: boolean) => void;
   onDelete: (id: string) => void;
 }) {
   const [amount, setAmount] = useState("");
-  const [category, setCategory] = useState(CATEGORIES[0]);
+  const [category, setCategory] = useState(categories[0]?.name ?? "");
   const [note, setNote] = useState("");
   const [payment, setPayment] = useState(PAYMENTS[0]);
   const [date, setDate] = useState(new Date());
@@ -30,7 +32,7 @@ export default function ExpenseModal({
   useEffect(() => {
     if (visible) {
       setAmount(editing ? String(editing.amount) : "");
-      setCategory(editing ? editing.category : CATEGORIES[0]);
+      setCategory(editing ? editing.category : categories[0]?.name ?? "");
       setNote(editing ? editing.note : "");
       setPayment(editing ? editing.payment : PAYMENTS[0]);
       setDate(editing ? parseISO(editing.date) : new Date());
@@ -63,7 +65,7 @@ export default function ExpenseModal({
 
             <Text style={styles.inputLabel}>AMOUNT</Text>
             <View style={styles.moneyInput}>
-              <Text style={styles.currency}>$</Text>
+              <Text style={styles.currency}>{getCurrencySymbol()}</Text>
               <TextInput
                 testID="expense-amount"
                 autoFocus={!editing}
@@ -78,14 +80,14 @@ export default function ExpenseModal({
 
             <Text style={styles.inputLabel}>CATEGORY</Text>
             <View style={styles.chips}>
-              {CATEGORIES.map((item) => (
+              {categories.map((item) => (
                 <Pressable
-                  testID={`category-${item}`}
-                  key={item}
-                  onPress={() => setCategory(item)}
-                  style={[styles.chip, category === item && styles.chipSelected]}
+                  testID={`category-${item.name}`}
+                  key={item.name}
+                  onPress={() => setCategory(item.name)}
+                  style={[styles.chip, category === item.name && styles.chipSelected]}
                 >
-                  <Text style={[styles.chipText, category === item && styles.chipTextSelected]}>{item}</Text>
+                  <Text style={[styles.chipText, category === item.name && styles.chipTextSelected]}>{item.name}</Text>
                 </Pressable>
               ))}
             </View>
