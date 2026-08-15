@@ -35,6 +35,11 @@ class StatusCheck(BaseModel):
 class StatusCheckCreate(BaseModel):
     client_name: str
 
+# Root health check endpoint (required by deployment health probes hitting "/")
+@app.get("/")
+async def health_check():
+    return {"status": "ok"}
+
 # Add your routes to the router instead of directly to app
 @api_router.get("/")
 async def root():
